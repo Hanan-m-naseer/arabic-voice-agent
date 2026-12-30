@@ -1,153 +1,249 @@
-<a href="https://livekit.io/">
-  <img src="./.github/assets/livekit-mark.png" alt="LiveKit logo" width="100" height="100">
-</a>
+# Arabic Voice AI Agent (LiveKit + Hakim AI)
 
-# LiveKit Agents starter for Python
+A real-time, low-latency Arabic conversational voice agent built on the official [LiveKit Agents for Python](https://github.com/livekit/agents) starter template and powered by [Hakim AI](https://tryhakim.ai)'s official LiveKit integration for Arabic Speech-to-Text (STT) and Text-to-Speech (TTS).
 
-A starter project for building voice AI apps with [LiveKit Agents for Python](https://github.com/livekit/agents) and [LiveKit Cloud](https://cloud.livekit.io/).
+---
 
-The starter includes:
+## 1. Architecture & Realtime Audio Pipeline
 
-- A simple [voice AI assistant](https://docs.livekit.io/agents/start/voice-ai/) to extend and customize.
-- A voice pipeline built on [LiveKit Inference](https://docs.livekit.io/agents/models/inference/), which gives you access to [models](https://docs.livekit.io/agents/models/) from top labs with no extra configuration:
-  - The default LLM is Gemma 4 31B, an open-weight model [hosted by LiveKit](https://docs.livekit.io/agents/models/llm/livekit/) and tuned for voice AI.
-  - The default TTS is [Fish Audio S2.1 Pro](https://docs.livekit.io/agents/models/tts/fishaudio/), an expressive and cost-effective voice.
-  - More than 50 other models are available from OpenAI, Cartesia, Deepgram, and other providers.
-  - [Realtime models](https://docs.livekit.io/agents/models/realtime/) and many others are available through the [plugin ecosystem](https://docs.livekit.io/agents/models/#plugins).
-- [Expressive mode](https://docs.livekit.io/agents/models/tts/expressive/), on by default, so your agent's voice carries emotion and pacing that fit the conversation.
-- [Keyterms](https://docs.livekit.io/agents/models/stt/keyterms/), on by default, so speech recognition gets your names, brands, and jargon right, including names it picks up during the conversation, like a caller's.
-- [LiveKit Turn Detector](https://docs.livekit.io/agents/logic/turns/turn-detector/), which knows when the user has finished speaking, in 14 languages.
-- [Adaptive interruption handling](https://docs.livekit.io/agents/logic/turns/adaptive-interruption-handling/), which tells a real interruption from an "uh-huh" or background noise, so your agent doesn't stop talking when it shouldn't.
-- [Background voice cancellation](https://docs.livekit.io/transport/media/noise-cancellation/).
-- Session transcripts, traces, and recordings from LiveKit [Agent Observability](https://docs.livekit.io/testing/observability/).
-- [Simulations](https://docs.livekit.io/testing/simulations/) that test full conversations with your agent, run in CI on every merge to `main`.
-- A `Dockerfile` for [deploying to LiveKit Cloud](https://docs.livekit.io/deploy/agents/).
-
-The starter works with any [custom web or mobile frontend](https://docs.livekit.io/frontends/) or with [telephony](https://docs.livekit.io/telephony/).
-
-## Using coding agents
-
-This project works with coding agents like [Claude Code](https://claude.com/product/claude-code), [Cursor](https://www.cursor.com/), and [Codex](https://openai.com/codex/).
-
-LiveKit offers both a CLI and an [MCP server](https://docs.livekit.io/reference/developer-tools/docs-mcp/) for browsing and searching its documentation. Search returns short excerpts, so fetch the full page to read the details:
-
-```console
-lk docs search "testing my agent"
-lk docs get-page /testing/unit-tests
+```
+                                      ┌─────────────────────────────────────────────────────────┐
+                                      │                      LiveKit Room                       │
+                                      │               (WebRTC Audio Streaming)                  │
+                                      └──────────────┬───────────────────────────▲──────────────┘
+                                                     │                           │
+                                         User Audio  │                           │ Synthesized Speech
+                                         (PCM16)     │                           │ (PCM16 @ 24kHz)
+                                                     ▼                           │
+                                      ┌──────────────────────────────────────────┴──────────────┐
+                                      │                   AgentSession (Worker)                 │
+                                      │                                                         │
+                                      │  ┌───────────────────────┐   ┌───────────────────────┐  │
+                                      │  │      Silero VAD       │   │  Turn Detection /     │  │
+                                      │  │ (Voice Activity Det.) │   │  Adaptive Interruption│  │
+                                      │  └───────────────────────┘   └───────────────────────┘  │
+                                      └──────────────┬───────────────────────────▲──────────────┘
+                                                     │                           │
+                                         Resampled   │                           │ Plain Arabic Text
+                                         Frames      │                           │
+                                                     ▼                           │
+   ┌──────────────────────────────────┐        ┌───────────┐               ┌───────────┐        ┌──────────────────────────────────┐
+   │            Hakim STT             │───────▶│ LiveKit   │──────────────▶│  Fast     │───────▶│            Hakim TTS             │
+   │  wss://api.tryhakim.ai/v1/audio/ │        │ Speech    │ Final Arabic  │  Cloud    │        │  wss://api.tryhakim.ai/v1/audio/ │
+   │      transcriptions/stream       │        │ Events    │ Text Stream   │  LLM      │        │          speech/stream           │
+   │      (Model: hakim-arab-v2)      │        │           │               │           │        │      (Model: hakim-fast-v1)      │
+   └──────────────────────────────────┘        └───────────┘               └───────────┘        └──────────────────────────────────┘
 ```
 
-The project also includes an [`AGENTS.md`](AGENTS.md) file and LiveKit's [agent skills](https://docs.livekit.io/intro/coding-agents/#agent-skills), so your coding agent follows LiveKit's best practices for workflows, handoffs, and testing, and tries its changes with the [agent debugger](https://docs.livekit.io/testing/debugger/). See the [coding agents guide](https://docs.livekit.io/intro/coding-agents/) for more details, including MCP server setup and how to update the skill.
+- **LiveKit Agents (`AgentSession`)**: Handles the WebRTC pipeline, audio resampling, participant connection, and session lifecycle.
+- **Voice Activity Detection & Barge-In**: Silero VAD + LiveKit Turn Detector handle turn-taking, end-of-turn detection, and immediate interruption (barge-in) when the user speaks while the agent is talking.
+- **Hakim STT (`HakimSTT`)**: Streams audio to Hakim's realtime Arabic ASR engine (`hakim-arab-v2`) via persistent WebSockets, emitting live transcriptions.
+- **Fast Cloud LLM**: High-speed conversational LLM via LiveKit Cloud Inference (`openai/gpt-4.1-mini`, `google/gemini-2.5-flash`) or direct OpenAI (`gpt-4o-mini`).
+- **Hakim TTS (`HakimTTS`)**: High-speed, natural Arabic voice synthesis using `hakim-fast-v1` (<120ms TTFB) streaming audio back to the user in 24kHz PCM.
 
-## Dev setup
+---
 
-Install the [LiveKit CLI](https://docs.livekit.io/intro/basics/cli/), version 2.18.8 or later:
+## 2. Prerequisites
 
-- **macOS:** `brew install livekit-cli`
-- **Linux:** `curl -sSL https://get.livekit.io/cli | bash`
-- **Windows:** `winget install LiveKit.LiveKitCLI`
+- Python 3.10 to 3.14
+- A [LiveKit Cloud](https://cloud.livekit.io/) account (free tier available)
+- A [Hakim AI](https://tryhakim.ai/) account with an API key (`stt:write` and `tts:write` scopes)
+- [uv](https://docs.astral.sh/uv/) (recommended) or standard `pip`
 
-Check your version with `lk --version`. To update an existing install, see [Update the CLI](https://docs.livekit.io/reference/developer-tools/livekit-cli/#updates).
+---
 
-Then create a project from this template. The CLI clones the template and configures your environment:
+## 3. Installation
 
-```console
-lk cloud auth
-lk agent init my-agent --template agent-starter-python
+Clone or navigate to the project directory:
+
+```bash
+cd arabic-voice-agent
 ```
 
-<details>
-<summary>Set up the project manually</summary>
+### Option A: Using `uv` (Recommended by LiveKit Starter)
 
-Clone the repository and install dependencies into a virtual environment with [uv](https://docs.astral.sh/uv/):
-
-```console
-git clone https://github.com/livekit-examples/agent-starter-python.git
-cd agent-starter-python
+```bash
+# Sync dependencies and create virtual environment automatically
 uv sync
 ```
 
-Sign up for [LiveKit Cloud](https://cloud.livekit.io/), then copy `.env.example` to `.env.local` and fill it in. To have the CLI write your project's URL and API keys into the file instead, run:
+### Option B: Using standard Python `venv` & `pip`
 
-```console
-lk cloud auth
-lk app env --write --destination .env.local
+```bash
+# Create virtual environment
+python -m venv .venv
+
+# Activate virtual environment
+# On Windows (PowerShell):
+.venv\Scripts\Activate.ps1
+# On Linux/macOS:
+source .venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
 ```
 
-</details>
+---
 
-## Run the agent
+## 4. Configuration
 
-The `lk agent console`, `lk agent dev`, and `lk agent debugger` commands run your agent on your own machine. To talk to it in your terminal:
+Copy the example environment file:
 
-```console
-lk agent console
+```bash
+cp .env.example .env.local
 ```
 
-To connect it to LiveKit Cloud so a frontend, a phone call, or the [Agent Console](https://docs.livekit.io/testing/agent-console/) can reach it:
+Open `.env.local` and set your credentials:
 
-```console
+```ini
+# 1. LiveKit Cloud Credentials (https://cloud.livekit.io -> Project Settings -> Keys)
+LIVEKIT_URL=wss://your-project.livekit.cloud
+LIVEKIT_API_KEY=your_livekit_api_key
+LIVEKIT_API_SECRET=your_livekit_api_secret
+
+# 2. Hakim API Credentials (https://tryhakim.ai -> Settings -> API keys)
+HAKIM_API_KEY=hk_live_your_hakim_api_key
+HAKIM_VOICE=cmokbc2b1001pvu39wmj61b7h
+HAKIM_REGION=auto
+HAKIM_STT_LANGUAGE=ar
+HAKIM_TTS_MODEL=hakim-fast-v1
+
+# 3. LLM Configuration
+# "auto" uses LiveKit Cloud Inference by default (no separate LLM key needed!)
+LLM_PROVIDER=auto
+LIVEKIT_INFERENCE_MODEL=openai/gpt-4.1-mini
+
+# If you prefer using your own OpenAI API key directly:
+# OPENAI_API_KEY=sk-...
+# OPENAI_MODEL=gpt-4o-mini
+```
+
+---
+
+## 5. Verify Hakim Connectivity (Smoke Test)
+
+Before connecting to LiveKit, verify that your Hakim API credentials and network path can reach the realtime endpoint:
+
+```bash
+# Using uv:
+uv run python smoke_test.py "السلام عليكم ورحمة الله وبركاته"
+
+# Or using active venv:
+python smoke_test.py "السلام عليكم ورحمة الله وبركاته"
+```
+
+You should see:
+```text
+Connecting to Hakim TTS endpoint: wss://api.tryhakim.ai/v1/audio/speech/stream...
+Synthesizing test text: "السلام عليكم ورحمة الله وبركاته" with voice: cmokbc2b1001pvu39wmj61b7h
+<- Received event: session.created
+<- Received event: speech.started
+<- Received event: speech.done
+
+SUCCESS! Received 64512 bytes of PCM-S16LE @ 24kHz audio (~1.34s).
+Hakim credentials and network connection are working correctly.
+```
+
+---
+
+## 6. Running the Agent in Development Mode
+
+Start the agent worker locally connected to your LiveKit Cloud project:
+
+```bash
+# Using uv:
+uv run python agent.py dev
+
+# Or with LiveKit CLI:
 lk agent dev
 ```
 
-To let a coding agent or a script test it one text turn at a time, use the [agent debugger](https://docs.livekit.io/testing/debugger/). Each turn prints the agent's reply along with the tool calls and handoffs behind it:
-
-```console
-lk agent debugger start
-lk agent debugger say "Hi, what can you do?"
-lk agent debugger stop
+The agent will connect to your LiveKit Cloud room dispatcher and await incoming room sessions:
+```text
+Starting Arabic Voice Agent session in room: ...
+Agent connected to room and listening for Arabic speech.
 ```
 
-In production, run the agent directly:
+---
 
-```console
-uv run src/agent.py start
+## 7. Connecting Through the Browser (LiveKit Agents Playground)
+
+To test the agent with your browser microphone and speakers:
+
+1. Open the official [LiveKit Agents Playground](https://agents-playground.livekit.io/).
+2. Click **Connect** (or paste your LiveKit URL and generate a token with your API Key/Secret).
+3. Ensure microphone access is granted in your browser.
+4. Select the agent (`arabic-voice-agent`).
+5. Speak Arabic into your microphone!
+
+---
+
+## 8. Testing Arabic Voice Conversation
+
+Once connected in the browser, test the conversation flow:
+
+1. **Greeting**:
+   - **User**: "السلام عليكم"
+   - **Agent**: "وعليكم السلام ورحمة الله! أهلاً بك، كيف يمكنني مساعدتك اليوم؟"
+
+2. **Casual Small Talk**:
+   - **User**: "كيف حالك؟"
+   - **Agent**: "أنا بخير والحمد لله، شكراً لسؤالك! كيف حالك أنت؟"
+
+3. **Inquiry / Explanation**:
+   - **User**: "ما هو الذكاء الاصطناعي؟"
+   - **Agent**: Short 1–2 sentence natural Arabic explanation.
+
+4. **Closing**:
+   - **User**: "شكراً"
+   - **Agent**: "عفواً، على الرحب والسعة!"
+
+5. **Interruption (Barge-in)**:
+   - While the agent is responding, start speaking into the microphone.
+   - The agent will immediately cut off synthesis, yield the turn, and listen to your new speech.
+
+---
+
+## 9. Running Automated Tests
+
+Run the test suite to verify code structure, prompts, and in-process conversation turns:
+
+```bash
+# Run unit & integration tests
+uv run pytest -v
+
+# Run lint and format checks
+uv run ruff check
+uv run ruff format
 ```
 
-## Frontends and telephony
+---
 
-Pair the agent with a prebuilt frontend starter, or add telephony:
+## 10. Project Structure
 
-| Platform | Link | Description |
-|----------|----------|-------------|
-| **Web** | [`livekit-examples/agent-starter-react`](https://github.com/livekit-examples/agent-starter-react) | Web voice AI assistant with React & Next.js |
-| **iOS/macOS** | [`livekit-examples/agent-starter-swift`](https://github.com/livekit-examples/agent-starter-swift) | Native iOS, macOS, and visionOS voice AI assistant |
-| **Flutter** | [`livekit-examples/agent-starter-flutter`](https://github.com/livekit-examples/agent-starter-flutter) | Cross-platform voice AI assistant app |
-| **React Native** | [`livekit-examples/voice-assistant-react-native`](https://github.com/livekit-examples/voice-assistant-react-native) | Native mobile app with React Native & Expo |
-| **Android** | [`livekit-examples/agent-starter-android`](https://github.com/livekit-examples/agent-starter-android) | Native Android app with Kotlin & Jetpack Compose |
-| **Web Embed** | [`livekit-examples/agent-starter-embed`](https://github.com/livekit-examples/agent-starter-embed) | Voice AI widget for any website |
-| **Telephony** | [Documentation](https://docs.livekit.io/telephony/) | Add inbound or outbound calling to your agent |
-
-For more options, see the [frontend guide](https://docs.livekit.io/frontends/).
-
-## Testing and debugging
-
-Simulations run full multi-turn conversations between a simulated user and your agent on LiveKit Cloud, then judge each transcript. The scenarios live in [`scenarios.yaml`](scenarios.yaml). Run them locally with the CLI:
-
-```console
-lk agent simulate text --scenarios scenarios.yaml
+```
+arabic-voice-agent/
+├── agent.py               # Root CLI entry point
+├── prompts.py             # Root prompts shim
+├── smoke_test.py          # Standalone Hakim connectivity test
+├── pyproject.toml         # Project dependencies (LiveKit, Hakim, Silero, etc.)
+├── requirements.txt       # Standard pip dependencies
+├── livekit.toml           # LiveKit agent configuration
+├── .env.example           # Environment variables template
+├── .gitignore             # Git ignore configuration
+├── src/
+│   ├── __init__.py        # Package initialization
+│   ├── agent.py           # Core agent logic, AgentSession, STT/TTS wiring
+│   └── prompts.py         # Arabic voice assistant instructions & rules
+└── tests/
+    └── test_agent.py      # Automated test suite
 ```
 
-The `Simulations` workflow in [`.github/workflows/simulations.yml`](.github/workflows/simulations.yml) runs the same file on every merge to `main`, and on demand from the Actions tab. It doesn't run on every pull request push because each run uses real inference. See the [simulations guide](https://docs.livekit.io/testing/simulations/) for how to write scenarios and read results.
+---
 
-To check a change turn by turn without a live session, use the [agent debugger](https://docs.livekit.io/testing/debugger/) shown in [Run the agent](#run-the-agent).
+## 11. Future Architecture: Telephony & SIP
 
-To debug a running agent, open it in the [Agent Console](https://docs.livekit.io/testing/agent-console/). It shows events, tool calls, and model timing as you talk to the agent. To stream logs from a deployed agent, run `lk agent logs`.
-
-## Using this template for your own project
-
-After you create your own project from this template:
-
-- **Commit `uv.lock`.** The template doesn't track it, but your project should, for reproducible builds. If you deploy to LiveKit Cloud, commit `livekit.toml` too.
-- **Add repository secrets.** Add `LIVEKIT_URL`, `LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` as [repository secrets](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-what-your-workflow-does/using-secrets-in-github-actions) so the simulations can run in CI.
-
-## Deploying to production
-
-To deploy the agent to LiveKit Cloud or another environment with the included `Dockerfile`, see the [deployment guide](https://docs.livekit.io/deploy/agents/).
-
-## Self-hosted LiveKit
-
-You can self-host LiveKit instead of using LiveKit Cloud. See the [self-hosting guide](https://docs.livekit.io/transport/self-hosting/local/). If you self-host, use [model plugins](https://docs.livekit.io/agents/models/#plugins) instead of LiveKit Inference, and remove the [LiveKit Cloud noise cancellation](https://docs.livekit.io/transport/media/noise-cancellation/) plugin.
-
-## License
-
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+This agent is structured cleanly on the standard LiveKit `AgentSession` architecture. When transitioning to telephony:
+1. Inbound/Outbound calls arrive via LiveKit SIP (`livekit-protocol`).
+2. LiveKit creates a standard room session for the caller.
+3. The identical `arabic_voice_agent` worker attaches to the room, requiring zero changes to the Arabic STT/LLM/TTS voice pipeline.
